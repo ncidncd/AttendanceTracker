@@ -253,7 +253,7 @@ src/
 ### 6.3 [src/hooks](src/hooks)
 
 hooks 层是 UI 和 service 之间的桥。
-
+   
 - [src/hooks/useRecords.js](src/hooks/useRecords.js)：记录状态中心，暴露加载、打卡、编辑、删除、恢复、永久删除等动作。
 - [src/hooks/useSettings.js](src/hooks/useSettings.js)：提醒设置状态中心，负责启用、关闭、更新时间并调用通知服务。
 - [src/hooks/useClock.js](src/hooks/useClock.js)：提供实时日期/时间刷新。

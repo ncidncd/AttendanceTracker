@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SETTINGS_KEY } from '../constants/storageKeys';
+import { AUTO_TIMEOUT_MAX_MINUTES, AUTO_TIMEOUT_MIN_MINUTES } from '../constants/config';
 import { defaultSettingsV2 } from '../constants/schema';
 import * as storage from '../services/storage.service';
 import { migrateSettingsIfNeeded } from '../services/migration.service';
@@ -112,8 +113,41 @@ export function useSettings() {
     }
   }, [settings]);
 
+  // Added on 2026-06-11: update auto time-out enabled flag and/or max work duration (minutes).
+  const updateAutoTimeOut = useCallback(async (patch) => {
+    setBusy(true);
+    try {
+      const current = settings.autoTimeOut || { enabled: true, durationMinutes: 600 };
+      const nextEnabled = typeof patch?.enabled === 'boolean' ? patch.enabled : current.enabled;
+
+      let nextDuration = current.durationMinutes;
+      if (patch?.durationMinutes != null) {
+        const n = Math.round(Number(patch.durationMinutes));
+        if (!Number.isFinite(n) || n < AUTO_TIMEOUT_MIN_MINUTES || n > AUTO_TIMEOUT_MAX_MINUTES) {
+          return { ok: false, reason: 'invalid_duration' };
+        }
+        nextDuration = n;
+      }
+
+      const next = {
+        ...settings,
+        autoTimeOut: { enabled: nextEnabled, durationMinutes: nextDuration },
+      };
+      await storage.set(SETTINGS_KEY, next);
+      setSettings(next);
+      return { ok: true };
+    } finally {
+      setBusy(false);
+    }
+  }, [settings]);
+
   const derived = useMemo(() => {
-    return { reminderEnabled: !!settings.reminderEnabled, scheduledCount: (settings.scheduledIds || []).length };
+    return {
+      reminderEnabled: !!settings.reminderEnabled,
+      scheduledCount: (settings.scheduledIds || []).length,
+      autoTimeOutEnabled: !!settings.autoTimeOut?.enabled,
+      autoTimeOutMinutes: Number(settings.autoTimeOut?.durationMinutes) || 0,
+    };
   }, [settings]);
 
   return {
@@ -123,6 +157,7 @@ export function useSettings() {
     updateReminder,
     enableReminders,
     disableReminders,
+    updateAutoTimeOut,
     derived,
   };
 }

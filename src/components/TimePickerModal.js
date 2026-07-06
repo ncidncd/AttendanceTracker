@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { FlatList, Modal, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { showInfo } from '../utils/dialog.utils';
+import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { isValidHHMM } from '../utils/validation.utils';
 
 const ITEM_HEIGHT = 44;
@@ -17,7 +16,6 @@ export default function TimePickerModal({ visible, initialValue, onCancel, onCon
 
   const [hour, setHour] = useState(9);
   const [minute, setMinute] = useState(0);
-  const [webValue, setWebValue] = useState('09:00');
 
   const hourOptions = useMemo(() => Array.from({ length: 24 }, (_, i) => pad2(i)), []);
   const minuteOptions = useMemo(() => Array.from({ length: 60 }, (_, i) => pad2(i)), []);
@@ -33,19 +31,16 @@ export default function TimePickerModal({ visible, initialValue, onCancel, onCon
     }
     setHour(h);
     setMinute(m);
-    setWebValue(`${pad2(h)}:${pad2(m)}`);
-  }, [visible, initialValue]);
 
-  useEffect(() => {
-    if (!visible) return;
+    // Added on 2026-06-15: position the wheel when the modal opens, without re-snapping during scroll.
     const timer = setTimeout(() => {
       try {
-        hourListRef.current?.scrollToIndex({ index: hour, animated: false });
-        minuteListRef.current?.scrollToIndex({ index: minute, animated: false });
+        hourListRef.current?.scrollToIndex({ index: h, animated: false });
+        minuteListRef.current?.scrollToIndex({ index: m, animated: false });
       } catch {}
     }, 50);
     return () => clearTimeout(timer);
-  }, [visible, hour, minute]);
+  }, [visible, initialValue]);
 
   const onHourMomentumEnd = (e) => {
     const y = e?.nativeEvent?.contentOffset?.y ?? 0;
@@ -59,48 +54,27 @@ export default function TimePickerModal({ visible, initialValue, onCancel, onCon
     setMinute(Math.min(59, Math.max(0, idx)));
   };
 
-  if (Platform.OS === 'web') {
-    return (
-      <Modal visible={!!visible} transparent animationType="fade" onRequestClose={onCancel}>
-        <View style={styles.backdrop}>
-          <View style={styles.card}>
-            <Text style={styles.title}>Select time</Text>
-            <Text style={styles.webHint}>Enter time as HH:mm.</Text>
-            <TextInput
-              value={webValue}
-              onChangeText={setWebValue}
-              placeholder="09:00"
-              maxLength={5}
-              inputMode="numeric"
-              autoFocus
-              style={styles.webInput}
-            />
+  // Added on 2026-06-11: track selection during scroll so the wheel also works on web (no momentum events).
+  const onHourScroll = (e) => {
+    const y = e?.nativeEvent?.contentOffset?.y ?? 0;
+    const idx = Math.min(23, Math.max(0, Math.round(y / ITEM_HEIGHT)));
+    setHour((prev) => (prev === idx ? prev : idx));
+  };
 
-            <View style={styles.actions}>
-              <Pressable style={styles.button} onPress={onCancel}>
-                <Text style={styles.buttonText}>Cancel</Text>
-              </Pressable>
-              {clearable ? (
-                <Pressable style={styles.button} onPress={onClear}>
-                  <Text style={styles.buttonText}>Clear</Text>
-                </Pressable>
-              ) : null}
-              <Pressable
-                style={[styles.button, styles.buttonPrimary]}
-                onPress={() => {
-                  const next = String(webValue || '').trim();
-                  if (!isValidHHMM(next)) return showInfo('Tip', 'Please enter time as HH:mm.');
-                  return onConfirm?.(next);
-                }}
-              >
-                <Text style={styles.buttonPrimaryText}>OK</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
-    );
-  }
+  const onMinuteScroll = (e) => {
+    const y = e?.nativeEvent?.contentOffset?.y ?? 0;
+    const idx = Math.min(59, Math.max(0, Math.round(y / ITEM_HEIGHT)));
+    setMinute((prev) => (prev === idx ? prev : idx));
+  };
+
+  // Commented on 2026-06-11: removed the web-only HH:mm text input so editing uses the time wheel on all platforms.
+  // if (Platform.OS === 'web') {
+  //   return (
+  //     <Modal visible={!!visible} transparent animationType="fade" onRequestClose={onCancel}>
+  //       ... HH:mm TextInput ...
+  //     </Modal>
+  //   );
+  // }
 
   return (
     <Modal visible={!!visible} transparent animationType="fade" onRequestClose={onCancel}>
@@ -120,6 +94,8 @@ export default function TimePickerModal({ visible, initialValue, onCancel, onCon
                 decelerationRate="fast"
                 getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index })}
                 initialScrollIndex={hour}
+                onScroll={onHourScroll}
+                scrollEventThrottle={16}
                 onMomentumScrollEnd={onHourMomentumEnd}
                 onScrollToIndexFailed={(info) => {
                   const offset = (info?.averageItemLength || ITEM_HEIGHT) * (info?.index || 0);
@@ -151,6 +127,8 @@ export default function TimePickerModal({ visible, initialValue, onCancel, onCon
                 decelerationRate="fast"
                 getItemLayout={(_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index })}
                 initialScrollIndex={minute}
+                onScroll={onMinuteScroll}
+                scrollEventThrottle={16}
                 onMomentumScrollEnd={onMinuteMomentumEnd}
                 onScrollToIndexFailed={(info) => {
                   const offset = (info?.averageItemLength || ITEM_HEIGHT) * (info?.index || 0);
@@ -269,23 +247,6 @@ const styles = StyleSheet.create({
   },
   buttonPrimary: {
     backgroundColor: '#007AFF',
-  },
-  webHint: {
-    marginTop: 10,
-    color: '#666',
-    fontWeight: '700',
-  },
-  webInput: {
-    marginTop: 12,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    borderWidth: 1,
-    borderColor: '#ddd',
-    backgroundColor: '#fff',
-    color: '#222',
-    fontSize: 18,
-    fontWeight: '800',
   },
   buttonText: {
     color: '#333',

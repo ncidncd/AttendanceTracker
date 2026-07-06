@@ -41,8 +41,9 @@ export default function AttendanceScreen() {
     deleteRecord,
     purgeRecord,
     restoreRecord,
+    setAutoTimeOut,
   } = useRecords();
-  const { settings, busy: settingsBusy, updateReminder, enableReminders, disableReminders, derived } = useSettings();
+  const { settings, busy: settingsBusy, updateReminder, enableReminders, disableReminders, updateAutoTimeOut, derived } = useSettings();
 
   const isBusy = busy || settingsBusy;
   const [editVisible, setEditVisible] = useState(false);
@@ -142,6 +143,8 @@ export default function AttendanceScreen() {
       updateReminder={updateReminder}
       enableReminders={enableReminders}
       disableReminders={disableReminders}
+      updateAutoTimeOut={updateAutoTimeOut}
+      setAutoTimeOut={setAutoTimeOut}
       onOpenEdit={openEdit}
       onDelete={handleDelete}
       onOpenRecycle={() => setRecycleVisible(true)}

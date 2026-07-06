@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer } from 'react';
 import * as recordService from '../services/record.service';
+import { AUTO_TIMEOUT_CHECK_INTERVAL_MS } from '../constants/config';
 import { getTodayDateKey } from '../utils/time.utils';
 
 function reducer(state, action) {
@@ -86,7 +87,7 @@ export function useRecords() {
     return sortedRecords.filter((r) => r && r.date !== state.todayKey);
   }, [sortedRecords, state.todayKey]);
 
-  const addTimeIn = useCallback(async (location) => {
+  const addTimeIn = useCallback(async (location, options) => {
     dispatch({ type: 'SET_BUSY', value: true });
     try {
       // Commented on 2026-05-21: previous reload happened only before the async GPS update completed.
@@ -94,7 +95,7 @@ export function useRecords() {
       // await reload();
       // return res;
 
-      const res = await recordService.addTimeIn(location);
+      const res = await recordService.addTimeIn(location, options);
       await reload();
       if (res?.gpsUpdate && typeof res.gpsUpdate.then === 'function') {
         res.gpsUpdate.then(() => reload()).catch(() => {});
@@ -160,6 +161,35 @@ export function useRecords() {
     }
   }, [reload]);
 
+  // Added on 2026-06-11: set or clear the auto time-out deadline for an open record.
+  const setAutoTimeOut = useCallback(async (id, autoTimeOutAt) => {
+    dispatch({ type: 'SET_BUSY', value: true });
+    try {
+      const res = await recordService.setAutoTimeOut(id, autoTimeOutAt);
+      await reload();
+      return res;
+    } finally {
+      dispatch({ type: 'SET_BUSY', value: false });
+    }
+  }, [reload]);
+
+  // Added on 2026-06-11: periodically auto-complete open records whose deadline passed.
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await recordService.autoTimeOutDueRecords();
+        if (!cancelled && res?.changed) await reload();
+      } catch {}
+    };
+    check();
+    const timer = setInterval(check, AUTO_TIMEOUT_CHECK_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [reload]);
+
   return {
     records: sortedRecords,
     historyRecords,
@@ -176,5 +206,6 @@ export function useRecords() {
     deleteRecord,
     purgeRecord,
     restoreRecord,
+    setAutoTimeOut,
   };
 }

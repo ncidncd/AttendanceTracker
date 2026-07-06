@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import HeaderClock from './HeaderClock';
 import RecordCard from './RecordCard';
 import TimePickerModal from './TimePickerModal';
 import { confirmAction, showInfo } from '../utils/dialog.utils';
+import { useClock } from '../hooks/useClock';
+import { AUTO_TIMEOUT_MAX_MINUTES, AUTO_TIMEOUT_MIN_MINUTES } from '../constants/config';
+import { formatCountdown, formatDurationMinutes } from '../utils/time.utils';
 
 export default function AttendanceHeader({
   todayKey,
@@ -18,22 +21,114 @@ export default function AttendanceHeader({
   updateReminder,
   enableReminders,
   disableReminders,
+  updateAutoTimeOut,
+  setAutoTimeOut,
   onOpenEdit,
   onDelete,
   onOpenRecycle,
 }) {
   const [locationInput, setLocationInput] = useState('');
   const [timePickerField, setTimePickerField] = useState(null);
+  // Added on 2026-06-11: editable max work duration (minutes) used to compute the auto time-out deadline.
+  const [durationInput, setDurationInput] = useState(String(derived?.autoTimeOutMinutes || ''));
+
+  const now = useClock();
+
+  const autoEnabled = !!derived?.autoTimeOutEnabled;
+  const autoMinutes = Number(derived?.autoTimeOutMinutes) || 0;
+
+  useEffect(() => {
+    setDurationInput(String(autoMinutes || ''));
+  }, [autoMinutes]);
+
+  const isOpenRecord = !!activeRecord?.timeInAt && !activeRecord?.timeOutAt;
+
+  const countdownMs = useMemo(() => {
+    if (!isOpenRecord || !activeRecord?.autoTimeOutAt) return null;
+    const deadline = Date.parse(String(activeRecord.autoTimeOutAt));
+    if (!Number.isFinite(deadline)) return null;
+    return deadline - now.getTime();
+  }, [isOpenRecord, activeRecord, now]);
+
+  const parseDurationMinutes = () => {
+    const n = Math.round(Number(String(durationInput).trim()));
+    if (!Number.isFinite(n) || n < AUTO_TIMEOUT_MIN_MINUTES || n > AUTO_TIMEOUT_MAX_MINUTES) return null;
+    return n;
+  };
 
   const handleTimeIn = async () => {
     const loc = String(locationInput || '').trim();
     if (!loc) return showInfo('Tip', 'Please enter a location.');
+
+    // Updated on 2026-06-15: Time-In no longer starts a countdown automatically.
+    // The countdown must be started manually via the "Enable auto" button.
+    // Commented on 2026-06-15: previous logic auto-started the countdown at Time-In when auto was enabled.
+    // let autoTimeOutAt;
+    // if (autoEnabled) {
+    //   const minutes = parseDurationMinutes();
+    //   if (minutes == null) {
+    //     return showInfo('Tip', `Please enter a valid max work duration (${AUTO_TIMEOUT_MIN_MINUTES}-${AUTO_TIMEOUT_MAX_MINUTES} minutes).`);
+    //   }
+    //   if (minutes !== autoMinutes) await updateAutoTimeOut?.({ durationMinutes: minutes });
+    //   const base = Math.floor(Date.now() / 1000) * 1000;
+    //   autoTimeOutAt = new Date(base + minutes * 60 * 1000).toISOString();
+    // }
+
     const res = await addTimeIn(loc);
     if (res?.ok) return showInfo('Success', 'Time-In saved.');
     if (res?.reason === 'already_time_in') return showInfo('Tip', 'You already did Time-In today.');
     if (res?.reason === 'open_record_exists') return showInfo('Tip', 'You have an open record. Please Time-Out or edit it first.');
     return showInfo('Tip', 'Time-In failed. Please try again.');
   };
+
+  // Updated on 2026-06-15: "Apply to current" only saves the max work duration number.
+  // It does NOT start a countdown; it forces auto OFF (left button shows "Enable auto") and clears any
+  // running countdown, so starting/pausing the countdown is solely the left button's job.
+  const handleAdjustDuration = async () => {
+    const minutes = parseDurationMinutes();
+    if (minutes == null) {
+      return showInfo('Tip', `Please enter a valid max work duration (${AUTO_TIMEOUT_MIN_MINUTES}-${AUTO_TIMEOUT_MAX_MINUTES} minutes).`);
+    }
+    const res = await updateAutoTimeOut?.({ durationMinutes: minutes, enabled: false });
+    if (!res?.ok) return showInfo('Tip', 'Update failed. Please try again.');
+
+    if (isOpenRecord && activeRecord?.id) {
+      await setAutoTimeOut?.(activeRecord.id, null);
+    }
+    return showInfo('Success', 'Duration saved. Tap "Enable auto" to start the countdown.');
+  };
+
+  // Added on 2026-06-11: turn off the countdown for the current open record (manual Time-Out only).
+  const handleCancelCountdown = async () => {
+    if (!isOpenRecord || !activeRecord?.id) return;
+    const res = await setAutoTimeOut?.(activeRecord.id, null);
+    if (res?.ok) return showInfo('Success', 'Countdown canceled. Please Time-Out manually.');
+    return showInfo('Tip', 'Update failed. Please try again.');
+  };
+
+  // Updated on 2026-06-15: toggling auto also syncs the current open record's countdown so the
+  // "Time left" box appears/disappears immediately and the record is not auto-closed while disabled.
+  const handleToggleAuto = async () => {
+    const nextEnabled = !autoEnabled;
+    const res = await updateAutoTimeOut?.({ enabled: nextEnabled });
+    if (!res?.ok) return showInfo('Tip', 'Update failed. Please try again.');
+
+    if (isOpenRecord && activeRecord?.id) {
+      if (!nextEnabled) {
+        await setAutoTimeOut?.(activeRecord.id, null);
+      } else {
+        const minutes = parseDurationMinutes();
+        if (minutes != null) {
+          const base = Math.floor(Date.now() / 1000) * 1000;
+          const nextDeadline = new Date(base + minutes * 60 * 1000).toISOString();
+          await setAutoTimeOut?.(activeRecord.id, nextDeadline);
+        }
+      }
+    }
+
+    return showInfo('Success', nextEnabled ? 'Auto Time-Out enabled.' : 'Auto Time-Out disabled.');
+  };
+
 
   const handleTimeOut = async () => {
     const loc = String(locationInput || '').trim();
@@ -109,6 +204,67 @@ export default function AttendanceHeader({
         </TouchableOpacity>
       </View>
 
+      {/* Added on 2026-06-11: auto Time-Out countdown and max work duration. */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Auto Time-Out</Text>
+        <Text style={styles.hint}>
+          If you forget to Time-Out, the record is auto-closed when the countdown reaches 0.
+        </Text>
+
+        <View style={styles.row}>
+          <View style={styles.field}>
+            <Text style={styles.label}>Max work duration (minutes)</Text>
+            <TextInput
+              value={durationInput}
+              onChangeText={setDurationInput}
+              placeholder="e.g. 600"
+              keyboardType="number-pad"
+              inputMode="numeric"
+              style={styles.input}
+              editable={!isBusy}
+            />
+            <Text style={styles.hint}>{`= ${formatDurationMinutes(parseDurationMinutes() ?? autoMinutes)}`}</Text>
+          </View>
+        </View>
+
+        <View style={styles.row}>
+          <TouchableOpacity
+            style={[styles.primaryButton, isBusy && styles.primaryButtonDisabled]}
+            onPress={handleToggleAuto}
+            disabled={isBusy}
+          >
+            <Text style={styles.primaryButtonText}>{autoEnabled ? 'Disable auto' : 'Enable auto'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.secondaryButton, styles.applyButton, (!isOpenRecord || isBusy) && styles.applyButtonDisabled]}
+            onPress={handleAdjustDuration}
+            disabled={!isOpenRecord || isBusy}
+          >
+            <Text style={styles.primaryButtonText}>Apply to current</Text>
+          </TouchableOpacity>
+        </View>
+
+        {isOpenRecord ? (
+          countdownMs != null ? (
+            <View style={styles.countdownBox}>
+              <Text style={styles.countdownLabel}>Time left until auto Time-Out</Text>
+              <Text style={styles.countdownValue}>{formatCountdown(countdownMs)}</Text>
+              <TouchableOpacity
+                style={[styles.linkButton, isBusy && styles.secondaryButtonDisabled]}
+                onPress={handleCancelCountdown}
+                disabled={isBusy}
+              >
+                <Text style={styles.linkButtonText}>Cancel countdown (manual Time-Out)</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <Text style={styles.hint}>Countdown is off for the current record. Time-Out manually, or tap "Enable auto" to start it.</Text>
+          )
+        ) : (
+          <Text style={styles.hint}>Time-In does not start the countdown. After Time-In, tap "Enable auto" to start it.</Text>
+        )}
+      </View>
+
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Daily reminders</Text>
         <View style={styles.row}>
@@ -148,7 +304,8 @@ export default function AttendanceHeader({
           <TouchableOpacity
             style={[
               styles.secondaryButton,
-              (!derived.reminderEnabled && derived.scheduledCount === 0) || isBusy ? styles.secondaryButtonDisabled : null,
+              styles.disableReminderButton,
+              (!derived.reminderEnabled && derived.scheduledCount === 0) || isBusy ? styles.disableReminderButtonDisabled : null,
             ]}
             onPress={async () => {
               const res = await disableReminders();
@@ -156,7 +313,7 @@ export default function AttendanceHeader({
             }}
             disabled={(!derived.reminderEnabled && derived.scheduledCount === 0) || isBusy}
           >
-            <Text style={styles.secondaryButtonText}>Disable</Text>
+            <Text style={styles.primaryButtonText}>Disable</Text>
           </TouchableOpacity>
         </View>
         <Text style={styles.hint}>{settings.reminderEnabled ? 'Reminders enabled.' : 'Reminders disabled.'}</Text>
@@ -257,8 +414,24 @@ const styles = StyleSheet.create({
   primaryButtonDisabled: { opacity: 0.6 },
   primaryButtonText: { color: '#fff', fontWeight: '900' },
   secondaryButton: { flex: 1, borderRadius: 12, paddingVertical: 12, alignItems: 'center', backgroundColor: '#f1f1f1' },
+  applyButton: { backgroundColor: '#16a34a' },
+  applyButtonDisabled: { backgroundColor: '#0f7a3a' },
+  disableReminderButton: { backgroundColor: '#7f1d1d' },
+  disableReminderButtonDisabled: { backgroundColor: '#5f1515' },
   secondaryButtonDisabled: { opacity: 0.6 },
   secondaryButtonText: { color: '#333', fontWeight: '900' },
+  countdownBox: {
+    marginTop: 12,
+    borderRadius: 12,
+    padding: 14,
+    backgroundColor: '#eef6ff',
+    borderWidth: 1,
+    borderColor: '#cfe4ff',
+  },
+  countdownLabel: { color: '#3a5a78', fontWeight: '800' },
+  countdownValue: { marginTop: 6, color: '#0a3d62', fontSize: 28, fontWeight: '900' },
+  linkButton: { marginTop: 10, alignSelf: 'flex-start' },
+  linkButtonText: { color: '#007AFF', fontWeight: '900' },
   empty: { marginTop: 10, color: '#666' },
   recycleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   recycleRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },

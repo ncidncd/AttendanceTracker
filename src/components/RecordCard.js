@@ -7,7 +7,7 @@ export default function RecordCard({ record, onEdit, onDelete, disabled }) {
   const title = `${record.date} (${record.dayOfWeek || ''})`;
   const timeInText = formatTimeFromISO(record.timeInAt) || '--:--';
   const timeOutText = record.timeOutAt ? formatTimeFromISO(record.timeOutAt) || '--:--' : '--:--';
-  const inLoc = record.location?.in ? String(record.location.in) : '';
+  const inLoc = record.location?.in ?  String(record.location.in) : '';
   const outLoc = record.location?.out ? String(record.location.out) : '';
   const locationMismatch = !!inLoc && !!outLoc && inLoc !== outLoc;
 

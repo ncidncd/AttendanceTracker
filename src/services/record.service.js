@@ -49,6 +49,16 @@ function isValidIsoDateTime(value) {
   return Number.isFinite(t);
 }
 
+// Added on 2026-06-11: normalize an auto time-out deadline (must be a valid time after time-in).
+function normalizeAutoDeadline(value, afterIso) {
+  if (value == null || value === '') return null;
+  const ms = Date.parse(String(value));
+  if (!Number.isFinite(ms)) return null;
+  const afterMs = Date.parse(String(afterIso));
+  if (Number.isFinite(afterMs) && ms <= afterMs) return null;
+  return new Date(ms).toISOString();
+}
+
 function sanitizeLocation(location) {
   if (!location || typeof location !== 'object') return null;
   const inputIn = location.in == null ? '' : String(location.in).trim();
@@ -135,13 +145,16 @@ export async function getTodayRecord() {
   return records.find((r) => r && r.date === todayKey) || null;
 }
 
-export async function addTimeIn(location) {
+export async function addTimeIn(location, options) {
   return runExclusive(async () => {
     const now = new Date();
     const nowIso = now.toISOString();
     const todayKey = getTodayDateKey(now);
     const loc = typeof location === 'string' ? location.trim() : '';
     if (!loc) return { ok: false, reason: 'missing_location' };
+
+    // Added on 2026-06-11: optional auto time-out deadline set at time-in.
+    const autoTimeOutAt = normalizeAutoDeadline(options?.autoTimeOutAt, nowIso);
 
     const records = await loadRecords();
     const open = findMostRecentOpenRecord(records, nowIso);
@@ -158,6 +171,7 @@ export async function addTimeIn(location) {
             in: existing.location?.in || loc,
             out: existing.location?.out || null,
           },
+          autoTimeOutAt,
           updatedAt: nowIso,
           schemaVersion: SCHEMA_VERSION,
         }
@@ -168,6 +182,7 @@ export async function addTimeIn(location) {
           timeInAt: nowIso,
           timeOutAt: null,
           location: { in: loc, out: null },
+          autoTimeOutAt,
           createdAt: nowIso,
           updatedAt: nowIso,
           schemaVersion: SCHEMA_VERSION,
@@ -218,6 +233,7 @@ export async function addTimeOut(location) {
       ...record,
       timeOutAt: nowIso,
       location: { in: record.location?.in || loc, out: loc },
+      autoTimeOutAt: null,
       updatedAt: nowIso,
       schemaVersion: SCHEMA_VERSION,
     };
@@ -347,5 +363,70 @@ export async function restoreRecord(id, options) {
       [DELETED_RECORDS_KEY, nextDeleted],
     ]);
     return { ok: true, record: restored };
+  });
+}
+
+// Added on 2026-06-11: set or clear the auto time-out deadline for an open record.
+export async function setAutoTimeOut(id, autoTimeOutAt) {
+  return runExclusive(async () => {
+    const recordId = id != null ? String(id) : '';
+    if (!recordId) return { ok: false, reason: 'missing_id' };
+
+    const nowIso = new Date().toISOString();
+    const records = await loadRecords();
+    const idx = records.findIndex((r) => r && String(r.id) === recordId);
+    if (idx < 0) return { ok: false, reason: 'not_found' };
+
+    const current = records[idx];
+    if (current.timeOutAt) return { ok: false, reason: 'already_time_out' };
+
+    let nextDeadline = null;
+    if (autoTimeOutAt != null && autoTimeOutAt !== '') {
+      const ms = Date.parse(String(autoTimeOutAt));
+      if (!Number.isFinite(ms)) return { ok: false, reason: 'invalid_auto_time_out' };
+      nextDeadline = new Date(ms).toISOString();
+    }
+
+    const nextRecord = { ...current, autoTimeOutAt: nextDeadline, updatedAt: nowIso, schemaVersion: SCHEMA_VERSION };
+    const nextRecords = [...records];
+    nextRecords[idx] = nextRecord;
+    await saveRecords(nextRecords);
+    return { ok: true, record: nextRecord };
+  });
+}
+
+// Added on 2026-06-11: auto-complete any open record whose deadline has passed.
+// Uses the stored deadline as the time-out time and the time-in location.
+export async function autoTimeOutDueRecords() {
+  return runExclusive(async () => {
+    const nowMs = Date.now();
+    const records = await loadRecords();
+    let changed = false;
+
+    const nextRecords = records.map((r) => {
+      if (!r || typeof r !== 'object') return r;
+      if (!r.timeInAt || r.timeOutAt) return r;
+      if (!r.autoTimeOutAt) return r;
+      const deadlineMs = Date.parse(String(r.autoTimeOutAt));
+      if (!Number.isFinite(deadlineMs)) return r;
+      if (deadlineMs > nowMs) return r;
+
+      const inMs = Date.parse(String(r.timeInAt));
+      const outMs = Number.isFinite(inMs) && deadlineMs < inMs ? inMs : deadlineMs;
+      const inLoc = r.location?.in || '';
+      changed = true;
+      return {
+        ...r,
+        timeOutAt: new Date(outMs).toISOString(),
+        location: { in: inLoc, out: r.location?.out || inLoc || null },
+        autoTimeOutAt: null,
+        isAutoTimeOut: true,
+        updatedAt: new Date().toISOString(),
+        schemaVersion: SCHEMA_VERSION,
+      };
+    });
+
+    if (changed) await saveRecords(nextRecords);
+    return { ok: true, changed };
   });
 }

@@ -85,6 +85,18 @@ export function migrateRecordsIfNeeded(raw) {
   return { data: next, didMigrate };
 }
 
+// Added on 2026-06-11: normalize auto time-out settings while keeping backward compatibility.
+function normalizeAutoTimeOut(value, base) {
+  const src = isPlainObject(value) ? value : {};
+  const enabled = typeof src.enabled === 'boolean' ? src.enabled : base.autoTimeOut.enabled;
+  let durationMinutes = Number(src.durationMinutes);
+  if (!Number.isFinite(durationMinutes)) durationMinutes = base.autoTimeOut.durationMinutes;
+  durationMinutes = Math.round(durationMinutes);
+  if (durationMinutes < 1) durationMinutes = base.autoTimeOut.durationMinutes;
+  if (durationMinutes > 24 * 60 - 1) durationMinutes = 24 * 60 - 1;
+  return { enabled, durationMinutes };
+}
+
 export function migrateSettingsIfNeeded(raw) {
   const parsed = safeJsonParse(raw, null);
   const base = defaultSettingsV2();
@@ -96,7 +108,13 @@ export function migrateSettingsIfNeeded(raw) {
     const scheduledIds = Array.isArray(parsed.scheduledIds) ? parsed.scheduledIds.filter(Boolean).map(String) : [];
     const reminderEnabled = !!parsed.reminderEnabled;
     return {
-      data: { reminderEnabled, reminder: { start, end }, scheduledIds, schemaVersion: SCHEMA_VERSION },
+      data: {
+        reminderEnabled,
+        reminder: { start, end },
+        scheduledIds,
+        autoTimeOut: normalizeAutoTimeOut(parsed.autoTimeOut, base),
+        schemaVersion: SCHEMA_VERSION,
+      },
       didMigrate: false,
     };
   }
@@ -111,7 +129,13 @@ export function migrateSettingsIfNeeded(raw) {
       : [];
 
   return {
-    data: { reminderEnabled, reminder: { start, end }, scheduledIds, schemaVersion: SCHEMA_VERSION },
+    data: {
+      reminderEnabled,
+      reminder: { start, end },
+      scheduledIds,
+      autoTimeOut: normalizeAutoTimeOut(parsed?.autoTimeOut, base),
+      schemaVersion: SCHEMA_VERSION,
+    },
     didMigrate: true,
   };
 }
